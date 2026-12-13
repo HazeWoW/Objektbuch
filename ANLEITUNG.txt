@@ -1,0 +1,26 @@
+MSR-Objektbuch v1.0.0 – Einrichtung
+===================================
+
+1) Hochladen
+   Alle Dateien und den Ordner "icons" in ein GitHub-Repo legen (z. B. "objektbuch"),
+   dann unter Settings > Pages den Branch "main" / Ordner "/ (root)" aktivieren.
+   Adresse danach: https://hazewow.github.io/objektbuch/
+   Im Repo liegt NUR die App, keine Daten. Die Daten bleiben auf deinen Geräten.
+
+2) Android (Chrome)
+   Adresse öffnen > Menü (⋮) > "App installieren" bzw. "Zum Startbildschirm hinzufügen".
+
+3) PC (Chrome oder Edge)
+   Adresse öffnen > in der Adressleiste auf das Installieren-Symbol klicken.
+
+4) Erste Schritte
+   Verwaltung > PIN setzen (die gleiche PIN auf beiden Geräten nehmen).
+   Zum Ausprobieren: Verwaltung > Beispieldaten laden (später wieder entfernen).
+
+5) Abgleich Handy <-> PC
+   Gerät A: Verwaltung > Exportieren (oder Teilen) > Datei z. B. per Mail an dich.
+   Gerät B: Verwaltung > Importieren > Datei auswählen. Es wird zusammengeführt.
+   Die Exportdatei ist gleichzeitig deine Sicherung. Passwörter darin sind verschlüsselt,
+   alle anderen Infos aber lesbar – Datei also nicht offen herumliegen lassen.
+
+Updates: Bei neuen Versionen in sw.js die CACHE-Version hochzählen.

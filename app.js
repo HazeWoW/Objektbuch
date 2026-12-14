@@ -22,10 +22,15 @@ const STANDARD = {
   wartungVorwarnTage: 30,        // so viele Tage vor Fälligkeit erscheint ein Objekt unter „Wartung“
   autoSperreMin: 5,              // automatische Sperre nach X Minuten ohne Bedienung (0 = aus)
   backupErinnerungTage: 14,      // Hinweis auf der Startseite, wenn so lange nicht exportiert wurde
+  backupNachAenderungen: 20,     // Hinweis auf der Startseite nach so vielen ungesicherten Änderungen (0 = aus)
 };
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 /* ===== Ende HIER ANPASSEN ===== */
 
+const PLZ_BEZIRKE = ['Mitte','Friedrichshain-Kreuzberg','Pankow','Charlottenburg-Wilmersdorf','Spandau','Steglitz-Zehlendorf','Tempelhof-Schöneberg','Neukölln','Treptow-Köpenick','Marzahn-Hellersdorf','Lichtenberg','Reinickendorf'];
+// Berliner PLZ → Bezirk(e); Ziffern/Buchstaben = Index in PLZ_BEZIRKE (a=10, b=11). Quelle: in-berlin-brandenburg.com, Stand 2026
+const PLZ_BERLIN_RAW = '10115:0 10117:0 10119:02 10178:10 10179:10 10243:1 10245:1 10247:12 10249:12 10315:a 10317:1a 10318:a8 10319:a 10365:a 10367:a 10369:a2 10405:2 10407:2 10409:2 10435:02 10437:2 10439:2 10551:0 10553:0 10555:0 10557:0 10559:0 10585:3 10587:3 10589:3 10623:30 10625:3 10627:3 10629:3 10707:3 10709:3 10711:3 10713:3 10715:3 10717:3 10719:3 10777:36 10779:36 10781:6 10783:6 10785:106 10787:306 10789:36 10823:6 10825:36 10827:6 10829:6 10961:1 10963:10 10965:176 10967:17 10969:1 10997:1 10999:1 12043:7 12045:7 12047:7 12049:7 12051:7 12053:7 12055:7 12057:7 12059:7 12099:76 12101:6 12103:6 12105:6 12107:76 12109:6 12157:56 12159:6 12161:56 12163:56 12165:5 12167:5 12169:5 12203:5 12205:5 12207:5 12209:5 12247:5 12249:56 12277:56 12279:56 12305:76 12307:6 12309:6 12347:7 12349:7 12351:7 12353:7 12355:7 12357:7 12359:7 12435:8 12437:8 12439:8 12459:8 12487:8 12489:8 12524:8 12526:8 12527:8 12555:98 12557:8 12559:8 12587:8 12589:8 12619:9 12621:9 12623:98 12627:9 12629:9 12679:9 12681:a9 12683:9 12685:9 12687:9 12689:9 13051:a2 13053:a 13055:a 13057:a 13059:a 13086:2 13088:2 13089:2 13125:2 13127:2 13129:2 13156:2 13158:2 13159:2 13187:2 13189:2 13347:0 13349:0 13351:0 13353:30 13355:0 13357:0 13359:0 13403:b 13405:0b 13407:0b 13409:0b 13435:b 13437:b 13439:b 13465:b 13467:b 13469:b 13503:b 13505:b 13507:b 13509:b 13581:4 13583:4 13585:4 13587:4 13589:4 13591:4 13593:4 13595:4 13597:4 13599:b4 13627:34 13629:3b4 14050:3 14052:34 14053:3 14055:3 14057:3 14059:3 14089:4 14109:5 14129:5 14163:5 14165:5 14167:5 14169:5 14193:35 14195:35 14197:356 14199:35';
+const PLZ_BERLIN = Object.fromEntries(PLZ_BERLIN_RAW.split(' ').map(x => { const [p, v] = x.split(':'); return [p, [...v].map(c => PLZ_BEZIRKE[parseInt(c, 16)])]; }));
 const VERIFY = 'MSR-OBJEKTBUCH-OK';
 const LIST_KEYS = ['bezirke', 'staedte', 'objektarten', 'anlagentypen', 'fabrikate', 'tags', 'zusatzfelderObjekt'];
 const LIST_NAMES = {
@@ -39,12 +44,12 @@ let KEY = null;            // AES-Schlüssel nach Entsperren
 let OPEN = new Set();      // aufgeklappte Abschnitte
 const FOTO_CACHE = new Map();
 let lastAct = Date.now();
-let listState = { q: '', bezirk: '', kunde: '', art: '', sort: 'name', ktyp: '', kq: '', nTab: 'offen' };
+let listState = { q: '', bezirk: '', betr: '', glt: '', art: '', sort: 'name', gq: '', nTab: 'offen' };
 
-function emptyDB() { return { objekte: [], kunden: [], nacharbeit: [], inbox: [], tombstones: [] }; }
+function emptyDB() { return { objekte: [], glt: [], kunden: [], nacharbeit: [], inbox: [], tombstones: [] }; }
 function defaultCfg() {
   const c = JSON.parse(JSON.stringify(STANDARD));
-  c.pin = null; c.lastExport = null; c.recent = [];
+  c.pin = null; c.lastExport = null; c.recent = []; c.plz = {}; c.aenderungen = 0;
   return c;
 }
 
@@ -61,7 +66,7 @@ function fmtDate(iso) { if (!iso) return ''; const [y, m, d] = iso.split('-'); r
 function fmtShort(iso) { if (!iso) return ''; const [, m, d] = iso.split('-'); return `${d}.${m}.`; }
 function daysBetween(aISO, bISO) { return Math.round((new Date(bISO) - new Date(aISO)) / 86400000); }
 function addMonths(iso, m) { const d = new Date(iso + 'T12:00:00'); d.setMonth(d.getMonth() + Number(m)); return d.toISOString().slice(0, 10); }
-function touch(o) { o.updated = now(); return o; }
+function touch(o) { o.updated = now(); CFG.aenderungen = (CFG.aenderungen || 0) + 1; return o; }
 function sortBy(arr, f) { return [...arr].sort((a, b) => String(f(a)).localeCompare(String(f(b)), 'de', { numeric: true })); }
 
 const ICONS = {
@@ -218,8 +223,22 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) auto
 const getObj = id => DB.objekte.find(o => o.id === id);
 const getKunde = id => DB.kunden.find(k => k.id === id);
 const kundeName = id => (getKunde(id) || {}).name || '';
-function parentOf(kind, id) { return kind === 'k' ? getKunde(id) : getObj(id); }
-function tomb(id) { DB.tombstones.push({ id, updated: now() }); }
+function parentOf(kind, id) { return kind === 'k' ? getKunde(id) : kind === 'g' ? getGlt(id) : getObj(id); }
+function tomb(id) { DB.tombstones.push({ id, updated: now() }); CFG.aenderungen = (CFG.aenderungen || 0) + 1; }
+const getGlt = id => DB.glt.find(g => g.id === id);
+const gltName = g => g ? [g.hersteller, g.software].filter(Boolean).join(' ') || 'GLT-System' : '';
+function gltProg(progId) { for (const g of DB.glt) { const p = (g.programmierer || []).find(x => x.id === progId); if (p) return [g, p]; } return [null, null]; }
+function objsWithGlt(gid) { return DB.objekte.filter(o => (o.gltSysteme || []).some(z => z.systemId === gid)); }
+function objsWithProg(pid) { return DB.objekte.filter(o => (o.gltSysteme || []).some(z => (z.progIds || []).includes(pid))); }
+function betreiberListe() { return [...new Set(DB.objekte.map(o => o.betreiber).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de')); }
+function plzLookup(plz) {
+  if (!/^\d{5}$/.test(plz || '')) return null;
+  const l = CFG.plz && CFG.plz[plz];
+  if (l) return { bezirke: [l.b], stadt: l.s || '', gelernt: true };
+  const b = PLZ_BERLIN[plz];
+  if (b) return { bezirke: b, stadt: 'Berlin' };
+  return { bezirke: [], stadt: '', unbekannt: true };
+}
 function openNach(objId) { return DB.nacharbeit.filter(n => !n.erledigt && (!objId || n.objektId === objId)); }
 function nextWartung(o) {
   if (!Number(o.wartungIntervall)) return null;
@@ -334,6 +353,25 @@ const SUB = {
       { k: 'text', l: 'Notiz', t: 'textarea' },
       { k: 'fotos', l: 'Fotos', t: 'fotos' }],
   },
+  programmierer: {
+    titel: 'Programmierer', einzel: 'Programmierer', icon: 'users',
+    fields: (p, kind) => {
+      const f = [
+        { k: 'firma', l: 'Firma', t: 'text', ph: 'Siemens SI, Integrator XY …' },
+        { k: 'name', l: 'Name', t: 'text', ph: 'Hr. Lange' },
+        { k: 'telefon', l: 'Telefon', t: 'tel' },
+        { k: 'mobil', l: 'Mobil', t: 'tel' },
+        { k: 'email', l: 'E-Mail', t: 'email' },
+        { k: 'zustaendig', l: 'Zuständig für', t: 'text', ph: 'Programmierung, Inbetriebnahme, Region Nord …' },
+        { k: 'notiz', l: 'Notiz', t: 'textarea', ph: 'Erreichbarkeit, Tipps …' }];
+      if (kind === 'o') {
+        const sys = sortBy(DB.glt, gltName).map(g => ({ v: g.id, l: gltName(g) }));
+        f.unshift({ k: 'systemId', l: 'Für GLT-System', t: 'select', opts: sys, leer: '– ohne System –' });
+        f.push({ k: 'auchSystem', l: 'Auch beim GLT-System speichern (für andere Objekte nutzbar)', t: 'check' });
+      }
+      return f;
+    },
+  },
   wartungCheck: {
     titel: 'Wartungs-Checkliste', einzel: 'Prüfpunkt', icon: 'check',
     fields: o => [
@@ -342,14 +380,13 @@ const SUB = {
   },
 };
 function objektFields() {
-  const kOpts = sortBy(DB.kunden, k => k.name).map(k => ({ v: k.id, l: k.name }));
   return [
     { k: 'name', l: 'Objektname', t: 'text', req: 1, ph: 'Bürohaus Friedrichstr. 120' },
-    { k: 'kundeId', l: 'Kunde', t: 'select', opts: kOpts, leer: '– kein Kunde –' },
+    { k: 'betreiber', l: 'Betreiber / Verwaltung', t: 'combo', opts: betreiberListe(), ph: 'Firma / Hausverwaltung' },
     { k: 'strasse', l: 'Straße + Nr.', t: 'text' },
-    { k: 'plz', l: 'PLZ', t: 'text', im: 'numeric' },
+    { k: 'plz', l: 'PLZ', t: 'text', im: 'numeric', hint: 'Bezirk und Stadt werden automatisch ausgefüllt' },
+    { k: 'bezirk', l: 'Bezirk / Ort', t: 'combo', opts: CFG.bezirke },
     { k: 'stadt', l: 'Stadt', t: 'combo', opts: CFG.staedte },
-    { k: 'bezirk', l: 'Bezirk', t: 'select', opts: CFG.bezirke },
     { k: 'art', l: 'Objektart', t: 'select', opts: CFG.objektarten },
     { k: 'zugang', l: 'Zugang / Schlüssel', t: 'textarea', ph: 'Pförtner, Schlüssel Nr. 14, Technik im DG …' },
     { k: 'parken', l: 'Parken', t: 'text', ph: 'TG Ebene −2, Hof …' },
@@ -360,20 +397,6 @@ function objektFields() {
     ...CFG.zusatzfelderObjekt.map(z => ({ k: 'z:' + z, l: z, t: 'text' })),
   ];
 }
-function kundeFields() {
-  return [
-    { k: 'typ', l: 'Art', t: 'select', opts: ['Firma', 'Privat'], noEmpty: 1 },
-    { k: 'name', l: 'Name / Firma', t: 'text', req: 1 },
-    { k: 'strasse', l: 'Straße + Nr.', t: 'text' },
-    { k: 'plz', l: 'PLZ', t: 'text', im: 'numeric' },
-    { k: 'stadt', l: 'Stadt', t: 'combo', opts: CFG.staedte },
-    { k: 'telefon', l: 'Telefon (Zentrale)', t: 'tel' },
-    { k: 'email', l: 'E-Mail', t: 'email' },
-    { k: 'tags', l: 'Tags', t: 'tags' },
-    { k: 'info', l: 'Infos', t: 'textarea', ph: 'Rechnungsweg, Besonderheiten …' },
-  ];
-}
-
 /* ---------- Formular (Modal) ---------- */
 function showModal(html) { const m = $('#modal'); m.innerHTML = html; m.hidden = false; document.body.style.overflow = 'hidden'; }
 function closeModal() { const m = $('#modal'); m.hidden = true; m.innerHTML = ''; document.body.style.overflow = ''; }
@@ -393,6 +416,10 @@ function fieldHtml(f, val) {
       return `<label class="fld">${lab}<select id="${id}" name="${esc(f.k)}">${f.noEmpty ? '' : `<option value="">${esc(f.leer || '–')}</option>`}${opts.map(o => `<option value="${esc(o.v)}"${o.v === v ? ' selected' : ''}>${esc(o.l)}</option>`).join('')}</select>${hint}</label>`;
     }
     case 'combo': return `<label class="fld">${lab}<input type="text" id="${id}" name="${esc(f.k)}" list="${id}_dl" value="${esc(v)}"${ph} autocomplete="off"><datalist id="${id}_dl">${(f.opts || []).map(o => `<option value="${esc(o)}">`).join('')}</datalist>${hint}</label>`;
+    case 'multi': {
+      const sel = new Set(v || []);
+      return `<div class="fld" id="${id}">${lab}<div class="multi">${(f.opts || []).map(o => `<label class="cbox" data-grp="${esc(o.grp || '')}"><input type="checkbox" name="${esc(f.k)}" value="${esc(o.v)}"${sel.has(o.v) ? ' checked' : ''}> ${esc(o.l)}</label>`).join('')}</div>${f.leerText ? `<small class="hint multi-leer">${esc(f.leerText)}</small>` : ''}</div>`;
+    }
     case 'check': return `<label class="cbox"><input type="checkbox" name="${esc(f.k)}"${v ? ' checked' : ''}> ${esc(f.l)}</label>`;
     case 'secret': {
       if (!CFG.pin) return `<label class="fld">${lab}<input type="password" disabled placeholder="Erst PIN in Verwaltung setzen"><small class="hint">Passwörter werden nur verschlüsselt gespeichert – dafür wird eine PIN benötigt.</small></label>`;
@@ -410,7 +437,7 @@ function fieldHtml(f, val) {
     default: return `<label class="fld">${lab}<input type="${f.t}" id="${id}" name="${esc(f.k)}" value="${esc(v)}"${ph}${im}${mono}>${hint}</label>`;
   }
 }
-function openForm({ title, fields, values = {}, onSave, onDelete, saveLabel = 'Speichern' }) {
+function openForm({ title, fields, values = {}, onSave, onDelete, saveLabel = 'Speichern', afterRender }) {
   showModal(`<form class="sheet" id="frm" novalidate>
     <div class="sheet-head"><span class="serif">${esc(title)}</span><button type="button" class="icon-btn" data-act="closeModal" aria-label="Schließen">${ic('x')}</button></div>
     <div class="sheet-body">${fields.map(f => fieldHtml(f, values[f.k])).join('')}<div class="err" id="frmErr"></div></div>
@@ -418,6 +445,7 @@ function openForm({ title, fields, values = {}, onSave, onDelete, saveLabel = 'S
   </form>`);
   const frm = $('#frm');
   hydrateFotos(frm);
+  if (afterRender) afterRender(frm);
   const first = frm.querySelector('input:not([type=checkbox]):not([type=file]):not([disabled]),textarea,select');
   if (first && matchMedia('(min-width:900px)').matches) first.focus();
   frm.onsubmit = async e => {
@@ -426,6 +454,7 @@ function openForm({ title, fields, values = {}, onSave, onDelete, saveLabel = 'S
     for (const f of fields) {
       const els = frm.querySelectorAll(`[name="${CSS.escape(f.k)}"]`);
       if (f.t === 'check') vals[f.k] = !!(els[0] && els[0].checked);
+      else if (f.t === 'multi') vals[f.k] = [...els].filter(x => x.checked && !x.closest('.hidden')).map(x => x.value);
       else if (f.t === 'tags') {
         const s = [...els].filter(x => x.checked).map(x => x.value);
         const neu = (frm.querySelector(`[name="${CSS.escape(f.k + '__neu')}"]`).value || '').split(',').map(x => x.trim()).filter(Boolean);
@@ -465,7 +494,7 @@ function askPin(title, hint = '') {
 /* ---------- Bearbeiten ---------- */
 function editObjekt(id, preset = {}) {
   const o = id ? getObj(id) : null;
-  const values = o ? { ...o } : { stadt: CFG.staedte[0] || '', ...preset };
+  const values = o ? { ...o } : { ...preset };
   if (o && o.zusatz) for (const [k, v] of Object.entries(o.zusatz)) values['z:' + k] = v;
   openForm({
     title: o ? 'Objekt bearbeiten' : 'Neues Objekt', fields: objektFields(), values,
@@ -473,9 +502,11 @@ function editObjekt(id, preset = {}) {
       const t = o || { id: uid(), anlagen: [], netz: [], logins: [], kontakte: [], stoerungen: [], notizen: [], wartungCheck: [], erstellt: now() };
       t.zusatz = t.zusatz || {};
       for (const [k, val] of Object.entries(v)) { if (k.startsWith('z:')) t.zusatz[k.slice(2)] = val; else t[k] = val; }
+      learnPlz(t.plz, t.bezirk, t.stadt);
       touch(t); if (!o) { DB.objekte.push(t); }
       save(); if (!o) location.hash = '#/objekt/' + t.id; else render();
     },
+    afterRender: plzAutofill,
     onDelete: o && (async () => {
       for (const n of o.notizen || []) await deleteFotos(n.fotos);
       for (const s of o.stoerungen || []) await deleteFotos(s.fotos);
@@ -486,22 +517,31 @@ function editObjekt(id, preset = {}) {
     }),
   });
 }
-function editKunde(id) {
-  const k = id ? getKunde(id) : null;
-  openForm({
-    title: k ? 'Kunde bearbeiten' : 'Neuer Kunde', fields: kundeFields(), values: k ? { ...k } : { typ: 'Firma', stadt: CFG.staedte[0] || '' },
-    onSave: v => {
-      const t = k || { id: uid(), kontakte: [], erstellt: now() };
-      Object.assign(t, v); touch(t); if (!k) DB.kunden.push(t);
-      save(); if (!k) location.hash = '#/kunde/' + t.id; else render();
-    },
-    onDelete: k && (async () => {
-      const n = DB.objekte.filter(o => o.kundeId === k.id).length;
-      if (n && !confirm(`${n} Objekt(e) sind diesem Kunden zugeordnet. Die Objekte bleiben erhalten, verlieren aber die Zuordnung. Fortfahren?`)) return;
-      for (const o of DB.objekte.filter(o => o.kundeId === k.id)) { o.kundeId = ''; touch(o); }
-      DB.kunden = DB.kunden.filter(x => x !== k); tomb(k.id); await save(); location.hash = '#/kunden';
-    }),
-  });
+function learnPlz(plz, b, st) {
+  if (b && !CFG.bezirke.includes(b)) CFG.bezirke.push(b);
+  if (st && !CFG.staedte.includes(st)) CFG.staedte.push(st);
+  if (!/^\d{5}$/.test(plz || '') || !b) return;
+  const bi = PLZ_BERLIN[plz];
+  if (bi && bi.length === 1 && bi[0] === b && (!st || st === 'Berlin')) { if (CFG.plz[plz]) delete CFG.plz[plz]; return; }
+  CFG.plz[plz] = { b, s: st || '' };
+}
+function plzAutofill(frm) {
+  const plz = frm.querySelector('[name=plz]'), bz = frm.querySelector('[name=bezirk]'), st = frm.querySelector('[name=stadt]');
+  if (!plz || !bz) return;
+  const box = document.createElement('div'); box.className = 'plzpick'; plz.closest('.fld').appendChild(box);
+  const set = (el, val) => { if (el && (!el.value || el.dataset.auto)) { el.value = val; el.dataset.auto = '1'; } };
+  [bz, st].forEach(el => el && el.addEventListener('input', () => { delete el.dataset.auto; }));
+  const run = () => {
+    box.innerHTML = '';
+    const r = plzLookup(plz.value.trim()); if (!r) return;
+    if (r.stadt) set(st, r.stadt);
+    if (r.bezirke.length === 1) set(bz, r.bezirke[0]);
+    else if (r.bezirke.length > 1) {
+      box.innerHTML = `<small class="hint">Diese PLZ liegt in mehreren Bezirken – bitte wählen:</small><div class="chips">${r.bezirke.map(b => `<button type="button" class="chip${bz.value === b ? ' on' : ''}" data-b="${esc(b)}">${esc(b)}</button>`).join('')}</div>`;
+      box.querySelectorAll('[data-b]').forEach(btn => { btn.onclick = () => { bz.value = btn.dataset.b; bz.dataset.auto = '1'; run(); }; });
+    } else if (r.unbekannt) box.innerHTML = '<small class="hint">PLZ noch unbekannt – Bezirk/Ort und Stadt eintragen, wird für die Zukunft gemerkt.</small>';
+  };
+  plz.addEventListener('input', run); run();
 }
 async function editSub(kind, pid, key, itemId) {
   const p = parentOf(kind, pid); if (!p) return;
@@ -510,19 +550,99 @@ async function editSub(kind, pid, key, itemId) {
   const values = item ? { ...item } : {};
   if (key === 'logins' && item && item.pwEnc && KEY) { try { values.passwort = await decStr(KEY, item.pwEnc); } catch { values.passwort = ''; } }
   openForm({
-    title: (item ? '' : 'Neu: ') + def.einzel, fields: def.fields(p), values,
+    title: (item ? '' : 'Neu: ') + def.einzel, fields: def.fields(p, kind), values,
     onSave: async v => {
       const t = item || { id: uid() };
       if ('fotos' in v) { await applyFotos(t, 'fotos', v.fotos); delete v.fotos; }
       if (key === 'logins' && 'passwort' in v) { t.pwEnc = v.passwort && KEY ? await encStr(KEY, v.passwort) : ''; delete v.passwort; }
       Object.assign(t, v);
       if (!item) p[key].push(t);
-      touch(p); await save(); OPEN.add(key); render();
+      if (key === 'programmierer' && kind === 'o') {
+        const mv = t.auchSystem; delete t.auchSystem;
+        const g = mv && t.systemId && getGlt(t.systemId);
+        if (g) {
+          const np = { ...t }; delete np.systemId;
+          g.programmierer = g.programmierer || []; g.programmierer.push(np); touch(g);
+          p.programmierer = p.programmierer.filter(x => x !== t);
+          p.gltSysteme = p.gltSysteme || [];
+          let z = p.gltSysteme.find(x => x.systemId === g.id);
+          if (!z) { z = { id: uid(), systemId: g.id, progIds: [] }; p.gltSysteme.push(z); }
+          z.progIds = [...new Set([...(z.progIds || []), np.id])];
+          toast('Auch bei „' + gltName(g) + '“ gespeichert');
+        }
+      }
+      touch(p); await save(); OPEN.add(key === 'programmierer' && kind === 'o' ? 'glt' : key); render();
     },
     onDelete: item && (async () => {
       await deleteFotos(item.fotos);
-      p[key] = p[key].filter(x => x !== item); touch(p); await save(); render();
+      p[key] = p[key].filter(x => x !== item); touch(p);
+      if (kind === 'g' && key === 'programmierer') for (const o of DB.objekte) for (const z of o.gltSysteme || []) if ((z.progIds || []).includes(item.id)) { z.progIds = z.progIds.filter(x => x !== item.id); touch(o); }
+      await save(); render();
     }),
+  });
+}
+function editGlt(id, forObjId) {
+  const g = id ? getGlt(id) : null;
+  openForm({
+    title: g ? 'GLT-System bearbeiten' : 'Neues GLT-System',
+    fields: [
+      { k: 'hersteller', l: 'Hersteller / Marke', t: 'combo', opts: CFG.fabrikate, ph: 'Siemens, Sauter, Kieback&Peter …' },
+      { k: 'software', l: 'Software / Produkt', t: 'text', req: 1, ph: 'Desigo CC, novaPro, Neutrino …' },
+      { k: 'version', l: 'Versionen', t: 'text', ph: 'V5.1, V6 …' },
+      { k: 'hinweise', l: 'Hinweise / Tipps', t: 'textarea', ph: 'Standardports, Eigenheiten, typische Fehler …' },
+      { k: 'links', l: 'Links (eine Adresse pro Zeile)', t: 'textarea', ph: 'https://…' }],
+    values: g ? { ...g } : {},
+    onSave: async v => {
+      const t = g || { id: uid(), programmierer: [], erstellt: now() };
+      Object.assign(t, v); touch(t);
+      if (v.hersteller && !CFG.fabrikate.includes(v.hersteller)) CFG.fabrikate.push(v.hersteller);
+      if (!g) DB.glt.push(t);
+      await save();
+      if (forObjId) { render(); setTimeout(() => editZuord(forObjId, null, t.id), 60); }
+      else if (!g) location.hash = '#/glt/' + t.id; else render();
+    },
+    onDelete: g && (async () => {
+      const objs = objsWithGlt(g.id);
+      if (objs.length && !confirm(`${objs.length} Objekt(e) nutzen dieses System. Die Zuordnung wird dort entfernt, objekteigene Programmierer bleiben erhalten. Fortfahren?`)) return;
+      for (const o of DB.objekte) {
+        let ch = false;
+        if ((o.gltSysteme || []).some(z => z.systemId === g.id)) { o.gltSysteme = o.gltSysteme.filter(z => z.systemId !== g.id); ch = true; }
+        for (const pr of o.programmierer || []) if (pr.systemId === g.id) { pr.systemId = ''; ch = true; }
+        if (ch) touch(o);
+      }
+      DB.glt = DB.glt.filter(x => x !== g); tomb(g.id); await save(); location.hash = '#/glt';
+    }),
+  });
+}
+function editZuord(objId, zid, presetSys) {
+  const o = getObj(objId); if (!o) return;
+  if (!DB.glt.length) { if (confirm('Es gibt noch kein GLT-System. Jetzt eins anlegen?')) editGlt(null, objId); return; }
+  o.gltSysteme = o.gltSysteme || [];
+  const z = zid ? o.gltSysteme.find(x => x.id === zid) : null;
+  const sysOpts = sortBy(DB.glt, gltName).map(g => ({ v: g.id, l: gltName(g) }));
+  const progOpts = DB.glt.flatMap(g => (g.programmierer || []).map(pr => ({ v: pr.id, grp: g.id, l: [pr.firma, pr.name].filter(Boolean).join(' – ') + (pr.zustaendig ? ` (${pr.zustaendig})` : '') })));
+  openForm({
+    title: z ? 'GLT-Zuordnung' : 'GLT-System zuordnen',
+    fields: [
+      { k: 'systemId', l: 'GLT-System', t: 'select', opts: sysOpts, req: 1, leer: '– wählen –' },
+      { k: 'progIds', l: 'Zuständige Programmierer', t: 'multi', opts: progOpts, leerText: 'Für dieses System sind noch keine Programmierer hinterlegt. Leg sie im Bereich GLT an – oder hier im Objekt als eigenen Programmierer.' },
+      { k: 'notiz', l: 'Notiz zu diesem Objekt', t: 'textarea', ph: 'Version vor Ort, Server-Standort, Besonderheiten …' }],
+    values: z ? { ...z } : { systemId: presetSys || '' },
+    afterRender: frm => {
+      const sel = frm.querySelector('[name=systemId]');
+      const upd = () => {
+        let n = 0;
+        frm.querySelectorAll('.multi label').forEach(l => { const on = l.dataset.grp === sel.value; l.classList.toggle('hidden', !on); if (on) n++; });
+        const h = frm.querySelector('.multi-leer'); if (h) h.classList.toggle('hidden', n > 0 || !sel.value);
+      };
+      sel.addEventListener('change', upd); upd();
+    },
+    onSave: async v => {
+      const t = z || { id: uid() };
+      Object.assign(t, v); if (!z) o.gltSysteme.push(t);
+      touch(o); await save(); OPEN.add('glt'); render();
+    },
+    onDelete: z && (async () => { o.gltSysteme = o.gltSysteme.filter(x => x !== z); touch(o); await save(); render(); }),
   });
 }
 function editNach(id, objektId = '') {
@@ -581,7 +701,7 @@ function objRow(o, extraSub = '') {
   if (na) tag = `<span class="tag r">NACHARBEIT ${na}</span>`;
   else if (ws && ws.over) tag = `<span class="tag r">WARTUNG</span>`;
   else if (ws && ws.due) tag = `<span class="tag g">WARTUNG</span>`;
-  const sub = [kundeName(o.kundeId), o.bezirk || o.stadt, (o.anlagen || []).slice(0, 2).map(a => a.bezeichnung).join(', ')].filter(Boolean).join(' / ');
+  const sub = [o.betreiber, o.bezirk || o.stadt, (o.anlagen || []).slice(0, 2).map(a => a.bezeichnung).join(', ')].filter(Boolean).join(' / ');
   return `<div class="row"><div class="main" data-go="#/objekt/${o.id}"><div class="ti"><span>${esc(o.name)}</span>${tag}</div><div class="su">${esc(sub)}${extraSub}</div></div></div>`;
 }
 function kontaktRow(c, kind, pid, src = '') {
@@ -601,9 +721,9 @@ function viewStart() {
   const nWover = DB.objekte.filter(o => { const s = wartungStatus(o); return s && s.over; }).length;
   const d = new Date();
   const wd = ['SO', 'MO', 'DI', 'MI', 'DO', 'FR', 'SA'][d.getDay()];
-  const meta = `${wd} ${fmtShort(todayISO())} / ${DB.objekte.length} Objekte / ${DB.kunden.length} Kunden`;
+  const meta = `${wd} ${fmtShort(todayISO())} / ${DB.objekte.length} Objekte / ${DB.glt.length} GLT-Systeme`;
   return head('Objektbuch', meta) + backupBanner() + `
-    <div class="search">${ic('search')}<input id="q" type="search" placeholder="Objekt, Kunde, IP, Telefon…" autocomplete="off" value="${esc(listState.startQ || '')}"></div>
+    <div class="search">${ic('search')}<input id="q" type="search" placeholder="Objekt, IP, Telefon, GLT…" autocomplete="off" value="${esc(listState.startQ || '')}"></div>
     <div id="startDyn">${startDyn(nOpen, nW, nWover)}</div>`;
 }
 function startDyn(nOpen, nW, nWover) {
@@ -613,7 +733,7 @@ function startDyn(nOpen, nW, nWover) {
   return `<div class="tiles">
       <a class="tile${nOpen ? ' alarm' : ''}" href="#/nacharbeit"><div class="t">NACHARBEIT</div><div class="n">${String(nOpen).padStart(2, '0')}</div></a>
       <a class="tile" href="#/objekte"><div class="t">OBJEKTE</div><div class="n">${String(DB.objekte.length).padStart(2, '0')}</div></a>
-      <a class="tile" href="#/kunden"><div class="t">KUNDEN</div><div class="n">${String(DB.kunden.length).padStart(2, '0')}</div></a>
+      <a class="tile" href="#/glt"><div class="t">GLT-SYSTEME</div><div class="n">${String(DB.glt.length).padStart(2, '0')}</div></a>
       <a class="tile${nWover ? ' alarm' : ''}" href="#/wartung"><div class="t">WARTUNG FÄLLIG</div><div class="n">${String(nW).padStart(2, '0')}</div></a>
     </div>
     ${DB.inbox.length ? `<div class="label">Unsortiert (${DB.inbox.length})</div><div class="rows">${sortBy(DB.inbox, x => x.datum).reverse().map(ib => `
@@ -624,11 +744,15 @@ function startDyn(nOpen, nW, nWover) {
     <div class="btnrow"><button class="btn primary" style="flex:1" data-act="schnell">${ic('bolt')} Schnell-Notiz</button><button class="btn gold" style="flex:1" data-act="newObj">${ic('plus')} Neues Objekt</button></div>`;
 }
 function backupBanner() {
-  const hasData = DB.objekte.length || DB.kunden.length;
+  const hasData = DB.objekte.length || DB.glt.length;
   if (!hasData) return '';
   const days = CFG.lastExport ? Math.floor((now() - CFG.lastExport) / 86400000) : null;
-  if (days !== null && days < Number(CFG.backupErinnerungTage || 14)) return '';
-  return `<div class="banner">${ic('alert', 'red')}<div class="main">Letzte Sicherung: ${days === null ? 'noch nie' : 'vor ' + days + ' Tagen'}. Daten liegen nur auf diesem Gerät.</div><button class="btn gold" data-act="export" style="min-height:36px;padding:6px 12px;font-size:13px">Sichern</button></div><div style="height:12px"></div>`;
+  const n = CFG.aenderungen || 0, lim = Number(CFG.backupNachAenderungen || 0);
+  const zuAlt = days === null || days >= Number(CFG.backupErinnerungTage || 14);
+  const zuViel = lim > 0 && n >= lim;
+  if (!zuAlt && !zuViel) return '';
+  const txt = zuViel ? `${n} Änderungen ungesichert${days === null ? ' – noch nie gesichert' : ''}.` : `Letzte Sicherung: ${days === null ? 'noch nie' : 'vor ' + days + ' Tagen'}.`;
+  return `<div class="banner">${ic('alert', 'red')}<div class="main">${txt} Daten liegen nur auf diesem Gerät.</div><button class="btn gold" data-act="export" style="min-height:36px;padding:6px 12px;font-size:13px">Sichern</button></div><div style="height:12px"></div>`;
 }
 
 /* Suche über alles */
@@ -640,7 +764,7 @@ function searchResults(q) {
   const add = (type, html) => hits.push(`<div class="row"><span class="hit-type">${type}</span>${html}</div>`);
   const go = (o, sec) => `data-go="#/objekt/${o.id}${sec ? '?s=' + sec : ''}"`;
   for (const o of DB.objekte) {
-    const kn = kundeName(o.kundeId);
+    const kn = o.betreiber || '';
     if (m(o.name, o.strasse, o.plz, o.stadt, o.bezirk, o.art, kn, o.zugang, o.parken, o.info, ...(o.tags || []), ...Object.values(o.zusatz || {})))
       add('OBJEKT', `<div class="main" ${go(o)}><div class="ti"><span>${esc(o.name)}</span></div><div class="su">${esc([kn, adresse(o)].filter(Boolean).join(' / '))}</div></div>`);
     for (const n of o.netz || []) if (m(n.ip, n.bezeichnung, n.url, n.notiz))
@@ -649,6 +773,8 @@ function searchResults(q) {
       add('LOGIN', `<div class="main" ${go(o, 'logins')}><div class="ti"><span>${esc(l.bezeichnung)}</span></div><div class="su">${esc([l.url, l.benutzer].filter(Boolean).join(' · '))} · ${esc(o.name)}</div></div>${l.pwEnc ? `<button class="icon-btn" data-act="copyPw" data-o="${o.id}" data-id="${l.id}" aria-label="Passwort kopieren">${ic('key')}</button>` : ''}`);
     for (const a of o.anlagen || []) if (m(a.bezeichnung, a.typ, a.fabrikat, a.regler, a.standort, a.notiz))
       add('ANLAGE', `<div class="main" ${go(o, 'anlagen')}><div class="ti"><span>${esc(a.bezeichnung)}</span></div><div class="su">${esc([a.typ, a.fabrikat, a.regler].filter(Boolean).join(' / '))} · ${esc(o.name)}</div></div>`);
+    for (const c of o.programmierer || []) if (m(c.firma, c.name, c.zustaendig, c.telefon, c.mobil, c.email))
+      add('PROGR.', `<div class="main" ${go(o, 'glt')}><div class="ti"><span>${esc([c.firma, c.name].filter(Boolean).join(' – '))}</span></div><div class="su">${esc([c.zustaendig, o.name].filter(Boolean).join(' · '))}</div><div class="mono small muted">${esc(c.mobil || c.telefon || '')}</div></div>${(c.mobil || c.telefon) ? `<a class="icon-btn fill" href="${esc(telHref(c.mobil || c.telefon))}">${ic('phone')}</a>` : ''}`);
     for (const c of o.kontakte || []) if (m(c.name, c.rolle, c.telefon, c.mobil, c.email))
       add('KONTAKT', `<div class="main" ${go(o, 'kontakte')}><div class="ti"><span>${esc(c.name)}</span></div><div class="su">${esc([c.rolle, o.name].filter(Boolean).join(' · '))}</div><div class="mono small muted">${esc(c.mobil || c.telefon || '')}</div></div>${(c.mobil || c.telefon) ? `<a class="icon-btn fill" href="${esc(telHref(c.mobil || c.telefon))}">${ic('phone')}</a>` : ''}`);
     for (const s of o.stoerungen || []) if (m(s.problem, s.ursache, s.loesung, s.anlage))
@@ -656,11 +782,11 @@ function searchResults(q) {
     for (const n of o.notizen || []) if (m(n.text))
       add('NOTIZ', `<div class="main" ${go(o, 'notizen')}><div class="tx">${esc(snip(n.text, ql))}</div><div class="su">${fmtDate(n.datum)} · ${esc(o.name)}</div></div>`);
   }
-  for (const k of DB.kunden) {
-    if (m(k.name, k.strasse, k.plz, k.stadt, k.telefon, k.email, k.info, ...(k.tags || [])))
-      add('KUNDE', `<div class="main" data-go="#/kunde/${k.id}"><div class="ti"><span>${esc(k.name)}</span></div><div class="su">${esc([k.typ, k.stadt].filter(Boolean).join(' / '))}</div><div class="mono small muted">${esc(k.telefon || '')}</div></div>${k.telefon ? `<a class="icon-btn fill" href="${esc(telHref(k.telefon))}">${ic('phone')}</a>` : ''}`);
-    for (const c of k.kontakte || []) if (m(c.name, c.rolle, c.telefon, c.mobil, c.email))
-      add('KONTAKT', `<div class="main" data-go="#/kunde/${k.id}"><div class="ti"><span>${esc(c.name)}</span></div><div class="su">${esc([c.rolle, k.name].filter(Boolean).join(' · '))}</div><div class="mono small muted">${esc(c.mobil || c.telefon || '')}</div></div>${(c.mobil || c.telefon) ? `<a class="icon-btn fill" href="${esc(telHref(c.mobil || c.telefon))}">${ic('phone')}</a>` : ''}`);
+  for (const g of DB.glt) {
+    if (m(g.hersteller, g.software, g.version, g.hinweise, g.links))
+      add('GLT', `<div class="main" data-go="#/glt/${g.id}"><div class="ti"><span>${esc(gltName(g))}</span></div><div class="su">${objsWithGlt(g.id).length} Objekte · ${(g.programmierer || []).length} Programmierer</div></div>`);
+    for (const c of g.programmierer || []) if (m(c.firma, c.name, c.zustaendig, c.telefon, c.mobil, c.email))
+      add('PROGR.', `<div class="main" data-go="#/glt/${g.id}"><div class="ti"><span>${esc([c.firma, c.name].filter(Boolean).join(' – '))}</span></div><div class="su">${esc([gltName(g), c.zustaendig].filter(Boolean).join(' · '))}</div><div class="mono small muted">${esc(c.mobil || c.telefon || '')}</div></div>${(c.mobil || c.telefon) ? `<a class="icon-btn fill" href="${esc(telHref(c.mobil || c.telefon))}">${ic('phone')}</a>` : ''}`);
   }
   for (const n of DB.nacharbeit) if (m(n.text, n.notiz))
     add('NACHARB.', `<div class="main" data-act="editNach" data-id="${n.id}"><div class="tx">${esc(n.text)}</div><div class="su">${n.erledigt ? 'ERLEDIGT · ' : ''}${esc((getObj(n.objektId) || {}).name || '')}</div></div>`);
@@ -678,26 +804,29 @@ function snip(t, ql) {
 function viewObjekte() {
   const s = listState;
   const bezirkeUsed = [...new Set(DB.objekte.map(o => o.bezirk).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
-  const kOpts = sortBy(DB.kunden.filter(k => DB.objekte.some(o => o.kundeId === k.id)), k => k.name);
+  const bOpts = betreiberListe();
+  const gOpts = sortBy(DB.glt.filter(g => objsWithGlt(g.id).length), gltName);
   const arten = [...new Set(DB.objekte.map(o => o.art).filter(Boolean))].sort();
   return head('Objekte', `${DB.objekte.length} Objekte`, `<button class="icon-btn fill" data-act="newObj" aria-label="Neues Objekt">${ic('plus')}</button>`) + `
-    <div class="search">${ic('search')}<input id="oq" type="search" placeholder="Name, Adresse, Kunde…" value="${esc(s.q)}" autocomplete="off"></div>
+    <div class="search">${ic('search')}<input id="oq" type="search" placeholder="Name, Adresse, Betreiber…" value="${esc(s.q)}" autocomplete="off"></div>
     ${bezirkeUsed.length ? `<div class="chips"><button class="chip${!s.bezirk ? ' on' : ''}" data-act="fBezirk" data-v="">Alle</button>${bezirkeUsed.map(b => `<button class="chip${s.bezirk === b ? ' on' : ''}" data-act="fBezirk" data-v="${esc(b)}">${esc(b)}</button>`).join('')}</div>` : ''}
     <div class="filters">
-      <select id="fKunde" aria-label="Kunde"><option value="">Alle Kunden</option>${kOpts.map(k => `<option value="${k.id}"${s.kunde === k.id ? ' selected' : ''}>${esc(k.name)}</option>`).join('')}</select>
+      <select id="fBetr" aria-label="Betreiber"><option value="">Alle Betreiber</option>${bOpts.map(b => `<option${s.betr === b ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>
+      <select id="fGlt" aria-label="GLT"><option value="">Alle GLT</option>${gOpts.map(g => `<option value="${g.id}"${s.glt === g.id ? ' selected' : ''}>${esc(gltName(g))}</option>`).join('')}</select>
       <select id="fArt" aria-label="Objektart"><option value="">Alle Arten</option>${arten.map(a => `<option${s.art === a ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select>
-      <select id="fSort" aria-label="Sortierung">${[['name', 'A–Z'], ['bezirk', 'Bezirk'], ['kunde', 'Kunde'], ['neu', 'Zuletzt geändert']].map(([v, l]) => `<option value="${v}"${s.sort === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      <select id="fSort" aria-label="Sortierung">${[['name', 'A–Z'], ['bezirk', 'Bezirk'], ['kunde', 'Betreiber'], ['neu', 'Zuletzt geändert']].map(([v, l]) => `<option value="${v}"${s.sort === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
     </div>
     <div id="oList" style="margin-top:12px">${objList()}</div>`;
 }
 function objList() {
   const s = listState; const ql = norm(s.q);
   let list = DB.objekte.filter(o =>
-    (!s.bezirk || o.bezirk === s.bezirk) && (!s.kunde || o.kundeId === s.kunde) && (!s.art || o.art === s.art) &&
-    (!ql || [o.name, adresse(o), o.bezirk, kundeName(o.kundeId), ...(o.tags || [])].some(v => norm(v).includes(ql))));
+    (!s.bezirk || o.bezirk === s.bezirk) && (!s.betr || o.betreiber === s.betr) && (!s.art || o.art === s.art) &&
+    (!s.glt || (o.gltSysteme || []).some(z => z.systemId === s.glt)) &&
+    (!ql || [o.name, adresse(o), o.bezirk, o.betreiber, ...(o.tags || [])].some(v => norm(v).includes(ql))));
   if (s.sort === 'neu') list = [...list].sort((a, b) => (b.updated || 0) - (a.updated || 0));
   else if (s.sort === 'bezirk') list = sortBy(list, o => (o.bezirk || 'zzz') + o.name);
-  else if (s.sort === 'kunde') list = sortBy(list, o => (kundeName(o.kundeId) || 'zzz') + o.name);
+  else if (s.sort === 'kunde') list = sortBy(list, o => (o.betreiber || 'zzz') + o.name);
   else list = sortBy(list, o => o.name);
   if (!DB.objekte.length) return `<div class="empty">Noch keine Objekte. Tippe auf + um das erste anzulegen.</div>`;
   if (!list.length) return `<div class="empty">Keine Treffer.</div>`;
@@ -705,12 +834,9 @@ function objList() {
 }
 
 function quickAccess(o) {
-  const k = getKunde(o.kundeId);
   const items = [];
   let kontakte = (o.kontakte || []).filter(c => c.star);
-  const kk = (k && k.kontakte || []).filter(c => c.star);
-  kontakte = [...kontakte, ...kk];
-  if (!kontakte.length) { const f = (o.kontakte || [])[0] || (k && k.kontakte || [])[0]; if (f) kontakte = [f]; }
+  if (!kontakte.length && o.kontakte && o.kontakte[0]) kontakte = [o.kontakte[0]];
   for (const c of kontakte) {
     const tel = c.mobil || c.telefon;
     items.push(`<div class="q"><div class="main"><div class="v">${esc(c.name)}${c.rolle ? ' · ' + esc(c.rolle) : ''}</div><div class="mono small muted">${esc(tel || c.email || '')}</div></div><div class="acts">${tel ? `<button class="icon-btn sm" data-act="copy" data-v="${esc(tel)}" aria-label="Nummer kopieren">${ic('copy')}</button><a class="icon-btn fill" href="${esc(telHref(tel))}" aria-label="Anrufen">${ic('phone')}</a>` : c.email ? `<a class="icon-btn" href="mailto:${esc(c.email)}">${ic('mail')}</a>` : ''}</div></div>`);
@@ -722,12 +848,32 @@ function quickAccess(o) {
   }
   let logins = (o.logins || []).filter(l => l.star); if (!logins.length && o.logins && o.logins[0]) logins = [o.logins[0]];
   for (const l of logins) items.push(loginQ(o, l));
+  for (const z of o.gltSysteme || []) {
+    const g = getGlt(z.systemId); if (!g) continue;
+    const progs = [...(z.progIds || []).map(id => gltProg(id)[1]).filter(Boolean), ...(o.programmierer || []).filter(pr => pr.systemId === g.id)];
+    if (!progs.length) items.push(`<div class="q"><div class="main" data-go="#/glt/${g.id}" style="cursor:pointer"><div class="k">GLT-System</div><div class="v">${esc(gltName(g))}</div></div></div>`);
+    for (const pr of progs) items.push(progQ(pr, gltName(g)));
+  }
+  for (const pr of (o.programmierer || []).filter(pr => !pr.systemId || !getGlt(pr.systemId))) items.push(progQ(pr, ''));
   for (const a of (o.anlagen || []).filter(a => a.star))
     items.push(`<div class="q"><div class="main"><div class="k">${esc(a.typ || 'Anlage')}</div><div class="v">${esc(a.bezeichnung)}${a.fabrikat ? ' · ' + esc(a.fabrikat) : ''}</div>${a.standort ? `<div class="small muted">${esc(a.standort)}</div>` : ''}</div></div>`);
   if (o.zugang || o.parken)
     items.push(`<div class="q"><div class="main"><div class="k">Zugang${o.parken ? ' / Parken' : ''}</div><div class="v" style="font-size:14px;white-space:pre-wrap">${esc(o.zugang)}${o.parken ? (o.zugang ? '\n' : '') + 'P: ' + esc(o.parken) : ''}</div></div>${adresse(o) ? `<div class="acts"><a class="icon-btn" href="${mapsUrl(adresse(o))}" target="_blank" rel="noopener" aria-label="Navigation">${ic('pin')}</a></div>` : ''}</div>`);
   if (!items.length) return `<div class="quick"><div class="q"><div class="main small muted">Noch nichts hinterlegt. Kontakte, IPs und Logins erscheinen hier automatisch – oder markiere Einträge mit „Im Schnellzugriff anzeigen“.</div></div></div>`;
   return `<div class="quick">${items.join('')}</div>`;
+}
+function progQ(pr, sys) {
+  const tel = pr.mobil || pr.telefon;
+  return `<div class="q"><div class="main"><div class="k">Programmierer${sys ? ' · ' + esc(sys) : ''}</div><div class="v">${esc([pr.firma, pr.name].filter(Boolean).join(' – '))}</div><div class="mono small muted">${esc(tel || pr.email || '')}</div></div><div class="acts">${tel ? `<button class="icon-btn sm" data-act="copy" data-v="${esc(tel)}" aria-label="Nummer kopieren">${ic('copy')}</button><a class="icon-btn fill" href="${esc(telHref(tel))}" aria-label="Anrufen">${ic('phone')}</a>` : pr.email ? `<a class="icon-btn" href="mailto:${esc(pr.email)}">${ic('mail')}</a>` : ''}</div></div>`;
+}
+function progRow(pr, attrs, extra = '') {
+  const tel = pr.mobil || pr.telefon;
+  return `<div class="row"><div class="main" data-act="editSub" ${attrs} data-id="${pr.id}">
+    <div class="ti"><span>${esc([pr.firma, pr.name].filter(Boolean).join(' – ') || '–')}</span></div>
+    <div class="su">${esc(pr.zustaendig || '')}</div>
+    <div class="mono small muted">${esc([pr.telefon, pr.mobil].filter(Boolean).join(' / '))}${pr.email ? ' · ' + esc(pr.email) : ''}</div>${extra}${pr.notiz ? `<div class="tx small">${esc(pr.notiz)}</div>` : ''}</div>
+    ${pr.email ? `<a class="icon-btn sm" href="mailto:${esc(pr.email)}" aria-label="E-Mail">${ic('mail')}</a>` : ''}
+    ${tel ? `<a class="icon-btn fill" href="${esc(telHref(tel))}" aria-label="Anrufen">${ic('phone')}</a>` : ''}</div>`;
 }
 function loginQ(o, l) {
   return `<div class="q"><div class="main"><div class="k">${esc(l.bezeichnung)}${l.url ? ' · ' + esc(l.url) : ''}</div><div class="v mono"><span data-act="copy" data-v="${esc(l.benutzer || '')}" style="cursor:pointer">${esc(l.benutzer || '–')}</span> / <span id="pw-${l.id}">${l.pwEnc ? '••••••••' : '<span class="muted">kein PW</span>'}</span></div></div>
@@ -745,8 +891,7 @@ function viewObjekt(id, sec) {
   if (!o) return head('Nicht gefunden', '', '', backLink('#/objekte', 'Objekte')) + '<div class="empty">Dieses Objekt gibt es nicht (mehr).</div>';
   if (sec) OPEN.add(sec);
   if (CFG.recent[0] !== o.id) addRecent(o.id);
-  const k = getKunde(o.kundeId);
-  const meta = [k && k.name, o.bezirk, [o.plz, o.stadt].filter(Boolean).join(' ')].filter(Boolean).map(esc).join(' / ');
+  const meta = [o.betreiber, o.bezirk, [o.plz, o.stadt].filter(Boolean).join(' ')].filter(Boolean).map(esc).join(' / ');
   const A = (key) => subAttrs('o', o.id, key);
   const subRow = (key, x, titel, sub, extra = '', right = '') => `<div class="row"><div class="main" data-act="editSub" ${A(key)} data-id="${x.id}"><div class="ti"><span>${x.star ? ic('star', 'gold') + ' ' : ''}${titel}</span></div>${sub ? `<div class="su">${sub}</div>` : ''}${extra}</div>${right}</div>`;
 
@@ -755,8 +900,19 @@ function viewObjekt(id, sec) {
     `${n.ip || n.url ? `<button class="icon-btn" data-act="copy" data-v="${esc(n.ip || n.url)}" aria-label="Kopieren">${ic('copy')}</button>` : ''}${ipHref(n) ? `<a class="icon-btn sm" href="${esc(ipHref(n))}" target="_blank" rel="noopener">${ic('ext')}</a>` : ''}`)).join('');
   const log = (o.logins || []).map(l => `<div class="row"><div class="main" data-act="editSub" ${A('logins')} data-id="${l.id}"><div class="ti"><span>${l.star ? ic('star', 'gold') + ' ' : ''}${esc(l.bezeichnung)}</span></div><div class="su">${esc(l.url || '')}</div><div class="mono small">${esc(l.benutzer || '–')} / <span id="pw2-${l.id}">${l.pwEnc ? '••••••••' : 'kein PW'}</span></div>${l.notiz ? `<div class="tx small">${esc(l.notiz)}</div>` : ''}</div>
     ${l.benutzer ? `<button class="icon-btn sm" data-act="copy" data-v="${esc(l.benutzer)}" aria-label="Benutzer kopieren">${ic('users')}</button>` : ''}${l.pwEnc ? `<button class="icon-btn" data-act="revealPw" data-o="${o.id}" data-id="${l.id}" aria-label="Anzeigen">${ic('eye')}</button><button class="icon-btn" data-act="copyPw" data-o="${o.id}" data-id="${l.id}" aria-label="Kopieren">${ic('copy')}</button>` : ''}</div>`).join('');
-  const kon = (o.kontakte || []).map(c => kontaktRow(c, 'o', o.id)).join('') + (k ? (k.kontakte || []).map(c => kontaktRow(c, 'k', k.id, 'Kunde')).join('') : '');
-  const nKon = (o.kontakte || []).length + (k ? (k.kontakte || []).length : 0);
+  const kon = (o.kontakte || []).map(c => kontaktRow(c, 'o', o.id)).join('');
+  const nKon = (o.kontakte || []).length;
+  const zs = o.gltSysteme || [];
+  const gltHtml = zs.map(z => {
+    const g = getGlt(z.systemId);
+    const progs = (z.progIds || []).map(id => gltProg(id)[1]).filter(Boolean);
+    const own = (o.programmierer || []).filter(pr => pr.systemId === z.systemId);
+    return `<div class="gltbox"><div class="row" style="border-bottom:0"><div class="main" data-act="editZuord" data-o="${o.id}" data-id="${z.id}"><div class="ti"><span class="gold">${esc(gltName(g) || 'Unbekanntes System')}</span></div>${g && g.version ? `<div class="su">${esc(g.version)}</div>` : ''}${z.notiz ? `<div class="tx small">${esc(z.notiz)}</div>` : ''}</div>${g ? `<a class="icon-btn sm" href="#/glt/${g.id}" aria-label="GLT-Seite">${ic('right')}</a>` : ''}</div>
+      ${progs.length || own.length ? `<div class="rows">${progs.map(pr => progRow(pr, subAttrs('g', g.id, 'programmierer'))).join('')}${own.map(pr => progRow(pr, subAttrs('o', o.id, 'programmierer'), '<div class="su gold">nur dieses Objekt</div>')).join('')}</div>` : '<div class="small muted" style="padding:0 0 8px">Noch kein Programmierer zugeordnet.</div>'}</div>`;
+  }).join('');
+  const ownFree = (o.programmierer || []).filter(pr => !pr.systemId || !zs.some(z => z.systemId === pr.systemId));
+  const gltSec = gltHtml + (ownFree.length ? `<div class="label">Weitere Programmierer</div><div class="rows">${ownFree.map(pr => progRow(pr, subAttrs('o', o.id, 'programmierer'))).join('')}</div>` : '') +
+    `<div class="btnrow" style="margin-top:2px">${addBtn('newZuord', 'GLT-System zuordnen', `data-o="${o.id}"`)}${addBtn('editSub', 'Programmierer (nur Objekt)', A('programmierer'))}</div>`;
 
   const ws = wartungStatus(o);
   const checks = (o.wartungCheck || []);
@@ -777,7 +933,7 @@ function viewObjekt(id, sec) {
   const no = sortBy(o.notizen || [], n => n.datum || '').reverse().map(n => `<div class="row"><div class="main" data-act="editSub" ${A('notizen')} data-id="${n.id}"><div class="su">${fmtDate(n.datum)}</div><div class="tx">${esc(n.text)}</div>${thumbs(n.fotos)}</div></div>`).join('');
 
   const stamm = `<div class="kv">
-      ${k ? `<div class="k">Kunde</div><div class="v"><a href="#/kunde/${k.id}">${esc(k.name)}</a></div>` : ''}
+      ${o.betreiber ? `<div class="k">Betreiber</div><div class="v">${esc(o.betreiber)}</div>` : ''}
       ${adresse(o) ? `<div class="k">Adresse</div><div class="v"><a href="${mapsUrl(adresse(o))}" target="_blank" rel="noopener">${esc(adresse(o))}</a></div>` : ''}
       ${o.bezirk ? `<div class="k">Bezirk</div><div class="v">${esc(o.bezirk)}</div>` : ''}
       ${o.art ? `<div class="k">Objektart</div><div class="v">${esc(o.art)}</div>` : ''}
@@ -794,7 +950,8 @@ function viewObjekt(id, sec) {
     ${section('anlagen', 'Anlagen', 'cpu', (o.anlagen || []).length, (anl ? `<div class="rows">${anl}</div>` : '') + addBtn('editSub', 'Anlage', A('anlagen')))}
     ${section('netz', 'Netzwerk / IPs', 'network', (o.netz || []).length, (net ? `<div class="rows">${net}</div>` : '') + addBtn('editSub', 'IP-Adresse', A('netz')))}
     ${section('logins', 'Zugänge / Logins', 'key', (o.logins || []).length, (log ? `<div class="rows">${log}</div>` : '') + addBtn('editSub', 'Login', A('logins')))}
-    ${section('kontakte', 'Ansprechpartner', 'users', nKon, (kon ? `<div class="rows">${kon}</div>` : '') + addBtn('editSub', 'Ansprechpartner (Objekt)', A('kontakte')))}
+    ${section('glt', 'GLT / Programmierer', 'cpu', zs.length ? zs.map(z => (getGlt(z.systemId) || {}).software || '?').join(', ') : '', gltSec)}
+    ${section('kontakte', 'Ansprechpartner', 'users', nKon, (kon ? `<div class="rows">${kon}</div>` : '') + addBtn('editSub', 'Ansprechpartner', A('kontakte')))}
     ${section('wartung', 'Wartung', 'wrench', ws ? (ws.over ? 'ÜBERFÄLLIG' : ws.due ? 'FÄLLIG' : fmtShort(ws.next)) : '', wart, { alarm: ws && ws.over })}
     ${section('nacharbeit', 'Nacharbeit', 'bolt', nachOpen.length, nachHtml, { alarm: nachOpen.length > 0 })}
     ${section('stoerungen', 'Störungshistorie', 'alert', (o.stoerungen || []).length, (st ? `<div class="rows">${st}</div>` : '') + addBtn('editSub', 'Störung dokumentieren', A('stoerungen')), { alarm: false })}
@@ -814,38 +971,36 @@ function nachRows(list, showObj = false) {
   }).join('');
 }
 
-function viewKunden() {
-  const s = listState; const ql = norm(s.kq);
-  let list = DB.kunden.filter(k => (!s.ktyp || k.typ === s.ktyp) &&
-    (!ql || [k.name, k.stadt, k.telefon, k.email, ...(k.kontakte || []).map(c => c.name)].some(v => norm(v).includes(ql))));
-  list = sortBy(list, k => k.name);
-  return head('Kunden', `${DB.kunden.length} Kunden`, `<button class="icon-btn fill" data-act="newKunde" aria-label="Neuer Kunde">${ic('plus')}</button>`) + `
-    <div class="search">${ic('search')}<input id="kq" type="search" placeholder="Firma, Person, Ansprechpartner…" value="${esc(s.kq)}" autocomplete="off"></div>
-    <div class="chips">${[['', 'Alle'], ['Firma', 'Firmen'], ['Privat', 'Privat']].map(([v, l]) => `<button class="chip${s.ktyp === v ? ' on' : ''}" data-act="fKtyp" data-v="${v}">${l}</button>`).join('')}</div>
-    <div style="margin-top:12px">${!DB.kunden.length ? '<div class="empty">Noch keine Kunden. Tippe auf + um den ersten anzulegen.</div>' : !list.length ? '<div class="empty">Keine Treffer.</div>' :
-      `<div class="rows">${list.map(k => { const n = DB.objekte.filter(o => o.kundeId === k.id).length; return `<div class="row"><div class="main" data-go="#/kunde/${k.id}"><div class="ti"><span>${esc(k.name)}</span><span class="tag g">${n} OBJ.</span></div><div class="su">${esc([k.typ, k.stadt, (k.kontakte || []).length + ' Ansprechp.'].filter(Boolean).join(' / '))}</div></div>${k.telefon ? `<a class="icon-btn fill" href="${esc(telHref(k.telefon))}" aria-label="Anrufen">${ic('phone')}</a>` : ''}</div>`; }).join('')}</div>`}</div>`;
+function viewGltList() {
+  const ql = norm(listState.gq);
+  const list = sortBy(DB.glt.filter(g => !ql || [g.hersteller, g.software, g.version, ...(g.programmierer || []).flatMap(p => [p.firma, p.name])].some(v => norm(v).includes(ql))), gltName);
+  return head('GLT-Systeme', `${DB.glt.length} Systeme / ${DB.glt.reduce((a, g) => a + (g.programmierer || []).length, 0)} Programmierer`, `<button class="icon-btn fill" data-act="newGlt" aria-label="Neues GLT-System">${ic('plus')}</button>`) + `
+    <div class="search">${ic('search')}<input id="gq" type="search" placeholder="Hersteller, Software, Programmierer…" value="${esc(listState.gq)}" autocomplete="off"></div>
+    <div id="gList" style="margin-top:12px">${!DB.glt.length ? '<div class="empty">Noch keine GLT-Systeme. Tippe auf + und leg z. B. „Siemens – Desigo CC“ an. Danach kannst du es in Objekten zuordnen und nach und nach Programmierer anhängen.</div>' : !list.length ? '<div class="empty">Keine Treffer.</div>' :
+      `<div class="rows">${list.map(g => `<div class="row"><div class="main" data-go="#/glt/${g.id}"><div class="ti"><span>${esc(gltName(g))}</span><span class="tag g">${objsWithGlt(g.id).length} OBJ.</span></div><div class="su">${esc([g.version, (g.programmierer || []).length + ' Programmierer'].filter(Boolean).join(' / '))}</div></div></div>`).join('')}</div>`}</div>`;
 }
-function viewKunde(id) {
-  const k = getKunde(id);
-  if (!k) return head('Nicht gefunden', '', '', backLink('#/kunden', 'Kunden')) + '<div class="empty">Diesen Kunden gibt es nicht (mehr).</div>';
-  const objs = sortBy(DB.objekte.filter(o => o.kundeId === k.id), o => o.name);
-  const adr = [k.strasse, [k.plz, k.stadt].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-  const A = subAttrs('k', k.id, 'kontakte');
-  const left = `<div class="label">Kontakt</div><div class="quick">
-      ${k.telefon ? `<div class="q"><div class="main"><div class="k">Telefon</div><div class="v mono">${esc(k.telefon)}</div></div><div class="acts"><button class="icon-btn sm" data-act="copy" data-v="${esc(k.telefon)}">${ic('copy')}</button><a class="icon-btn fill" href="${esc(telHref(k.telefon))}">${ic('phone')}</a></div></div>` : ''}
-      ${k.email ? `<div class="q"><div class="main"><div class="k">E-Mail</div><div class="v">${esc(k.email)}</div></div><div class="acts"><a class="icon-btn" href="mailto:${esc(k.email)}">${ic('mail')}</a></div></div>` : ''}
-      ${adr ? `<div class="q"><div class="main"><div class="k">Adresse</div><div class="v">${esc(adr)}</div></div><div class="acts"><a class="icon-btn" href="${mapsUrl(adr)}" target="_blank" rel="noopener">${ic('pin')}</a></div></div>` : ''}
-      ${!k.telefon && !k.email && !adr ? `<div class="q"><div class="main small muted">Keine Kontaktdaten hinterlegt.</div></div>` : ''}
-    </div>
-    ${k.info || (k.tags || []).length ? `<div class="kv">${(k.tags || []).length ? `<div class="k">Tags</div><div class="v">${k.tags.map(esc).join(', ')}</div>` : ''}${k.info ? `<div class="k">Infos</div><div class="v">${esc(k.info)}</div>` : ''}</div>` : ''}`;
-  const right = `<div class="label">Ansprechpartner (${(k.kontakte || []).length})</div>
-    ${(k.kontakte || []).length ? `<div class="rows">${k.kontakte.map(c => kontaktRow(c, 'k', k.id)).join('')}</div>` : ''}${addBtn('editSub', 'Ansprechpartner', A)}
-    <div class="label">Objekte (${objs.length})</div>
-    ${objs.length ? `<div class="rows">${objs.map(o => objRow(o)).join('')}</div>` : ''}${addBtn('newObjFor', 'Objekt für diesen Kunden', `data-id="${k.id}"`)}`;
-  return head(esc(k.name), esc([k.typ, k.stadt].filter(Boolean).join(' / ')), `<button class="icon-btn" data-act="editKunde" data-id="${k.id}" aria-label="Bearbeiten">${ic('edit')}</button>`, backLink('#/kunden', 'Kunden')) +
+function viewGlt(id) {
+  const g = getGlt(id);
+  if (!g) return head('Nicht gefunden', '', '', backLink('#/glt', 'GLT-Systeme')) + '<div class="empty">Dieses GLT-System gibt es nicht (mehr).</div>';
+  const objs = sortBy(objsWithGlt(g.id), o => o.name);
+  const ownProgs = DB.objekte.flatMap(o => (o.programmierer || []).filter(pr => pr.systemId === g.id).map(pr => [o, pr]));
+  const links = (g.links || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const left = `<div class="label">Infos</div><div class="kv">
+      ${g.hersteller ? `<div class="k">Hersteller</div><div class="v">${esc(g.hersteller)}</div>` : ''}
+      <div class="k">Software</div><div class="v">${esc(g.software || '')}</div>
+      ${g.version ? `<div class="k">Versionen</div><div class="v">${esc(g.version)}</div>` : ''}
+      ${g.hinweise ? `<div class="k">Hinweise</div><div class="v">${esc(g.hinweise)}</div>` : ''}
+      ${links.length ? `<div class="k">Links</div><div class="v">${links.map(l => `<a href="${esc(/^https?:/i.test(l) ? l : 'https://' + l)}" target="_blank" rel="noopener">${esc(l)}</a>`).join('<br>')}</div>` : ''}
+    </div><button class="add" data-act="editGlt" data-id="${g.id}">${ic('edit')} Infos bearbeiten</button>`;
+  const right = `<div class="label">Programmierer (${(g.programmierer || []).length})</div>
+    ${(g.programmierer || []).length ? `<div class="rows">${g.programmierer.map(pr => { const os = objsWithProg(pr.id); return progRow(pr, subAttrs('g', g.id, 'programmierer'), os.length ? `<div class="su gold">betreut: ${esc(os.map(o => o.name).join(', '))}</div>` : ''); }).join('')}</div>` : ''}
+    ${addBtn('editSub', 'Programmierer', subAttrs('g', g.id, 'programmierer'))}
+    ${ownProgs.length ? `<div class="label">Nur in einzelnen Objekten (${ownProgs.length})</div><div class="rows">${ownProgs.map(([o, pr]) => progRow(pr, subAttrs('o', o.id, 'programmierer'), `<div class="su gold">${esc(o.name)}</div>`)).join('')}</div>` : ''}
+    <div class="label">Objekte mit diesem System (${objs.length})</div>
+    ${objs.length ? `<div class="rows">${objs.map(o => objRow(o)).join('')}</div>` : '<div class="empty">Noch keinem Objekt zugeordnet. Das machst du im Objekt unter „GLT / Programmierer“.</div>'}`;
+  return head(esc(gltName(g)), esc([g.hersteller, g.version].filter(Boolean).join(' / ')) || 'GLT-System', `<button class="icon-btn" data-act="editGlt" data-id="${g.id}" aria-label="Bearbeiten">${ic('edit')}</button>`, backLink('#/glt', 'GLT-Systeme')) +
     `<div class="grid2"><div class="colL">${left}</div><div>${right}</div></div>`;
 }
-
 function viewNacharbeit() {
   const tab = listState.nTab;
   const list = DB.nacharbeit.filter(n => tab === 'offen' ? !n.erledigt : n.erledigt);
@@ -881,6 +1036,7 @@ function viewVerwaltung() {
     <div class="quick">
       <div class="q"><div class="main"><div class="k">Letzter Export</div><div class="v">${days}</div></div></div>
       <div class="q"><div class="main"><div class="k">Erinnerung zum Sichern nach</div><div class="v">${CFG.backupErinnerungTage} Tagen</div></div><div class="acts"><button class="icon-btn" data-act="setNum" data-k="backupErinnerungTage" data-l="Erinnerung zum Sichern nach (Tagen)">${ic('edit')}</button></div></div>
+      <div class="q"><div class="main"><div class="k">… oder nach Änderungen</div><div class="v">${CFG.backupNachAenderungen ? CFG.backupNachAenderungen + ' Änderungen' : 'aus'} <span class="small muted">(aktuell ${CFG.aenderungen || 0} ungesichert)</span></div></div><div class="acts"><button class="icon-btn" data-act="setNum" data-k="backupNachAenderungen" data-l="Erinnerung nach Anzahl Änderungen (0 = aus)">${ic('edit')}</button></div></div>
       <div class="q"><div class="main"><div class="k">Wartung – Vorwarnzeit</div><div class="v">${CFG.wartungVorwarnTage} Tage</div></div><div class="acts"><button class="icon-btn" data-act="setNum" data-k="wartungVorwarnTage" data-l="Wartung – Vorwarnzeit (Tage)">${ic('edit')}</button></div></div>
     </div>
     <div class="btnrow">
@@ -893,10 +1049,15 @@ function viewVerwaltung() {
     </div><div>
     <div class="label">Listen</div>
     <div class="quick">${LIST_KEYS.map(k => `<div class="q"><div class="main"><div class="k">${LIST_NAMES[k]} (${CFG[k].length})</div><div class="v small" style="color:#cfc8b8">${CFG[k].length ? CFG[k].map(esc).join(', ') : '<span class="muted">leer</span>'}</div></div><div class="acts"><button class="icon-btn" data-act="editList" data-k="${k}" aria-label="Bearbeiten">${ic('edit')}</button></div></div>`).join('')}</div>
+    <div class="label">PLZ → Bezirk</div>
+    <div class="quick">
+      <div class="q"><div class="main"><div class="k">Eingebaut</div><div class="v">${Object.keys(PLZ_BERLIN).length} Berliner PLZ</div></div></div>
+      <div class="q"><div class="main"><div class="k">Eigene / gelernte Zuordnungen (${Object.keys(CFG.plz || {}).length})</div><div class="v small" style="color:#cfc8b8">${Object.keys(CFG.plz || {}).length ? Object.entries(CFG.plz).sort().slice(0, 6).map(([p, x]) => esc(p + ' ' + x.b)).join(', ') + (Object.keys(CFG.plz).length > 6 ? ' …' : '') : '<span class="muted">noch keine – werden beim Speichern von Objekten automatisch gemerkt</span>'}</div></div><div class="acts"><button class="icon-btn" data-act="editPlz" aria-label="Bearbeiten">${ic('edit')}</button></div></div>
+    </div>
     <div class="label">Sonstiges</div>
     <div class="btnrow">
       <button class="btn gold" data-act="demo">Beispieldaten laden</button>
-      ${DB.objekte.some(o => o.demo) || DB.kunden.some(k => k.demo) ? `<button class="btn" data-act="demoDel">Beispieldaten entfernen</button>` : ''}
+      ${DB.objekte.some(o => o.demo) || DB.glt.some(k => k.demo) ? `<button class="btn" data-act="demoDel">Beispieldaten entfernen</button>` : ''}
       <button class="btn danger" data-act="wipe">${ic('trash')} Alle Daten löschen</button>
     </div>
     <div class="vers">MSR-Objektbuch v${APP_VERSION}</div>
@@ -925,7 +1086,7 @@ async function exportData(share) {
       catch (e) { if (e.name === 'AbortError') return; toast('Teilen nicht möglich – Datei wird heruntergeladen'); dl(blob, name); }
     } else dl(blob, name);
   } else dl(blob, name);
-  CFG.lastExport = now(); await save(); render();
+  CFG.lastExport = now(); CFG.aenderungen = 0; await save(); render();
   toast('Export erstellt');
 }
 function dl(blob, name) {
@@ -945,7 +1106,8 @@ async function importData(file) {
   let p;
   try { p = JSON.parse(await file.text()); } catch { toast('Datei ist kein gültiger Export'); return; }
   if (!p || p.app !== 'MSR-Objektbuch' || !p.data) { toast('Das ist keine MSR-Objektbuch-Datei'); return; }
-  const inc = p.data;
+  const inc = Object.assign({ objekte: [], glt: [], kunden: [], nacharbeit: [], inbox: [], tombstones: [] }, p.data);
+  migrateKunden(inc, false);
   const incHasPw = allLogins(inc).some(([, l]) => l.pwEnc);
   let adoptPin = false;
   if (incHasPw && p.pin) {
@@ -966,7 +1128,7 @@ async function importData(file) {
   const tmap = new Map(DB.tombstones.map(t => [t.id, t]));
   for (const t of inc.tombstones || []) { const l = tmap.get(t.id); if (!l || t.updated > l.updated) tmap.set(t.id, t); }
   let neu = 0, akt = 0;
-  for (const key of ['objekte', 'kunden', 'nacharbeit', 'inbox']) {
+  for (const key of ['objekte', 'glt', 'nacharbeit', 'inbox']) {
     const r = mergeColl(DB[key], inc[key]); neu += r.neu; akt += r.akt;
     DB[key] = r.list.filter(x => { const t = tmap.get(x.id); return !t || (x.updated || 0) > t.updated; });
   }
@@ -980,41 +1142,68 @@ async function importData(file) {
   if (adoptPin) lock(); else render();
 }
 
+/* ---------- Umstellung 1.0 → 1.1: Kunden werden zu „Betreiber“ ---------- */
+function migrateKunden(db, bump) {
+  if (!db.kunden || !db.kunden.length) { for (const o of db.objekte) delete o.kundeId; return false; }
+  const ts = now();
+  for (const k of db.kunden) {
+    const objs = db.objekte.filter(o => o.kundeId === k.id);
+    const adr = [k.strasse, [k.plz, k.stadt].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+    const extra = [k.telefon && 'Tel. ' + k.telefon, k.email, adr, k.info].filter(Boolean).join(' · ');
+    for (const o of objs) {
+      if (!o.betreiber) o.betreiber = k.name;
+      o.kontakte = o.kontakte || [];
+      for (const c of k.kontakte || []) o.kontakte.push({ ...c, id: uid(), rolle: [c.rolle, k.name].filter(Boolean).join(' · ') });
+      if (extra) o.info = [o.info, 'Betreiber ' + k.name + ': ' + extra].filter(Boolean).join('\n');
+      delete o.kundeId;
+      if (bump) touch(o);
+    }
+    if (!objs.length) db.inbox.push({ id: uid(), demo: k.demo, datum: todayISO(), fotos: [], updated: bump ? ts : (k.updated || ts),
+      text: 'Ehemaliger Kunde: ' + k.name + (extra ? '\n' + extra : '') + (k.kontakte || []).map(c => '\n• ' + [c.name, c.rolle, c.telefon, c.mobil, c.email].filter(Boolean).join(', ')).join('') });
+    db.tombstones = db.tombstones || []; db.tombstones.push({ id: k.id, updated: ts });
+  }
+  db.kunden = [];
+  for (const o of db.objekte) delete o.kundeId;
+  return true;
+}
+
 /* ---------- Beispieldaten ---------- */
 async function loadDemo() {
-  const k1 = { id: uid(), demo: 1, typ: 'Firma', name: 'Muster Immobilien GmbH', strasse: 'Unter den Linden 10', plz: '10117', stadt: 'Berlin', telefon: '030 1234560', email: 'technik@muster-immo.de', tags: [], info: 'Aufträge immer über Hausverwaltung, Rechnung per Mail.', kontakte: [
-    { id: uid(), name: 'Fr. Krüger', rolle: 'Objektverwaltung', telefon: '030 1234561', email: 'krueger@muster-immo.de' }], updated: now() };
-  const k2 = { id: uid(), demo: 1, typ: 'Firma', name: 'Klinikverbund Nord', strasse: 'Am Park 3', plz: '13403', stadt: 'Berlin', telefon: '030 9988770', tags: [], kontakte: [], updated: now() };
-  const k3 = { id: uid(), demo: 1, typ: 'Privat', name: 'Familie Schulz', strasse: 'Lindenweg 4', plz: '13585', stadt: 'Berlin', telefon: '0176 5554433', tags: ['Hund'], kontakte: [], updated: now() };
+  const pr1 = { id: uid(), firma: 'Siemens Smart Infrastructure', name: 'Hr. Lange', telefon: '030 3860', mobil: '0172 4445556', email: 'lange@example.com', zustaendig: 'Programmierung Region Mitte/Nord' };
+  const g1 = { id: uid(), demo: 1, hersteller: 'Siemens', software: 'Desigo CC', version: 'V5.1 / V6', hinweise: 'Web-Client über https://<IP>/, Standardport 443.\nAS = PXC-Automationsstationen.', links: '', programmierer: [pr1], updated: now() };
+  const g2 = { id: uid(), demo: 1, hersteller: 'Sauter', software: 'novaPro Open', version: '', hinweise: '', links: '', programmierer: [{ id: uid(), firma: 'Sauter-Cumulus', name: 'Fr. Brandt', telefon: '030 1112223', zustaendig: 'Service-Hotline' }], updated: now() };
   const pw = KEY ? await encStr(KEY, 'Demo#2026') : '';
-  const o1 = { id: uid(), demo: 1, name: 'Bürohaus Friedrichstr. 120', kundeId: k1.id, strasse: 'Friedrichstraße 120', plz: '10117', stadt: 'Berlin', bezirk: 'Mitte', art: 'Büro',
+  const o1 = { id: uid(), demo: 1, name: 'Bürohaus Friedrichstr. 120', betreiber: 'Muster Immobilien GmbH', strasse: 'Friedrichstraße 120', plz: '10117', stadt: 'Berlin', bezirk: 'Mitte', art: 'Büro',
     zugang: 'Anmeldung beim Pförtner, Schlüssel Nr. 14\nTechnikzentrale im DG, Aufzug bis 6. OG', parken: 'TG Ebene −2, Stellplatz 31', wartungIntervall: '6', letzteWartung: addMonths(todayISO(), -6),
     tags: ['Schlüssel nötig', 'Anmeldung Pförtner'], info: '', zusatz: {},
+    gltSysteme: [{ id: uid(), systemId: g1.id, progIds: [pr1.id], notiz: 'Server im Serverraum EG' }], programmierer: [],
     anlagen: [{ id: uid(), bezeichnung: 'RLT-01 Büro EG–3.OG', typ: 'Lüftung (RLT)', fabrikat: 'Siemens', regler: 'PXC5.E003', standort: 'Technikzentrale DG, Schaltschrank SK-1', star: true },
       { id: uid(), bezeichnung: 'HZG Fernwärmestation', typ: 'Fernwärme', fabrikat: 'Siemens', regler: 'RVD145', standort: 'Keller, Raum K12' }],
     netz: [{ id: uid(), bezeichnung: 'GLT Desigo CC', ip: '192.168.10.20', notiz: 'Netz 192.168.10.0/24, GW .1', star: true }, { id: uid(), bezeichnung: 'AS-01 PXC5', ip: '192.168.10.31' }],
     logins: [{ id: uid(), bezeichnung: 'GLT Desigo CC', url: '192.168.10.20', benutzer: 'service', pwEnc: pw, star: true }],
-    kontakte: [{ id: uid(), name: 'Hr. Becker', rolle: 'Haustechnik', mobil: '0171 2345678', star: true }],
+    kontakte: [{ id: uid(), name: 'Hr. Becker', rolle: 'Haustechnik', mobil: '0171 2345678', star: true }, { id: uid(), name: 'Fr. Krüger', rolle: 'Objektverwaltung', telefon: '030 1234561', email: 'krueger@example.com' }],
     stoerungen: [{ id: uid(), datum: addMonths(todayISO(), -1), anlage: 'RLT-01 Büro EG–3.OG', problem: 'RLT-01 Störung Frostschutz, Anlage aus', ursache: 'Frostschutzthermostat ausgelöst, Ventil Heizregister klemmte', loesung: 'Ventil gängig gemacht, Thermostat quittiert. Antrieb beobachten!', fotos: [] }],
     notizen: [{ id: uid(), datum: todayISO(), text: 'Schaltschrankschlüssel liegt beim Pförtner im Kasten links.', fotos: [] }],
     wartungCheck: [{ id: uid(), text: 'Filter RLT-01 prüfen / tauschen', anlage: 'RLT-01 Büro EG–3.OG' }, { id: uid(), text: 'Frostschutz testen' }, { id: uid(), text: 'Fühler plausibilisieren (AUL, ZUL, ABL)' }],
     updated: now() };
-  const o2 = { id: uid(), demo: 1, name: 'Klinikum Nord, Haus C', kundeId: k2.id, strasse: 'Am Park 3', plz: '13403', stadt: 'Berlin', bezirk: 'Reinickendorf', art: 'Klinik / Pflege',
+  const o2 = { id: uid(), demo: 1, name: 'Klinikum Nord, Haus C', betreiber: 'Klinikverbund Nord', strasse: 'Am Park 3', plz: '13403', stadt: 'Berlin', bezirk: 'Reinickendorf', art: 'Klinik / Pflege',
     zugang: 'Über Zentrale Technik (Haus A, UG) Schlüssel holen', parken: 'Wirtschaftshof', wartungIntervall: '12', letzteWartung: addMonths(todayISO(), -11), tags: [], zusatz: {},
+    gltSysteme: [{ id: uid(), systemId: g2.id, progIds: [], notiz: '' }],
+    programmierer: [{ id: uid(), systemId: g2.id, firma: 'MSR Technik Nord GmbH', name: 'Hr. Kaya', mobil: '0157 8889990', zustaendig: 'hat Haus C programmiert' }],
     anlagen: [{ id: uid(), bezeichnung: 'HZG Haus C', typ: 'Heizung', fabrikat: 'Sauter', regler: 'EY-modulo 5', standort: 'UG Technik' }],
     netz: [{ id: uid(), bezeichnung: 'Sauter novaPro', ip: '10.20.5.15', star: true }], logins: [],
     kontakte: [{ id: uid(), name: 'Hr. Yilmaz', rolle: 'Leitung Technik', telefon: '030 9988771', mobil: '0160 1112223', star: true }],
     stoerungen: [], notizen: [], wartungCheck: [], updated: now() };
-  const o3 = { id: uid(), demo: 1, name: 'Wohnanlage Lindenhof', kundeId: k3.id, strasse: 'Lindenweg 4', plz: '13585', stadt: 'Berlin', bezirk: 'Spandau', art: 'Wohnanlage',
-    zugang: 'Heizungskeller, Zugang über Hof', tags: [], zusatz: {}, anlagen: [{ id: uid(), bezeichnung: 'Wärmepumpe', typ: 'Wärmepumpe', fabrikat: 'Viessmann' }], netz: [], logins: [], kontakte: [], stoerungen: [], notizen: [], wartungCheck: [], updated: now() };
-  DB.kunden.push(k1, k2, k3); DB.objekte.push(o1, o2, o3);
-  DB.nacharbeit.push({ id: uid(), demo: 1, text: 'Stellantrieb Heizregister RLT-01 tauschen – Angebot an Fr. Krüger', objektId: o1.id, faellig: addMonths(todayISO(), 0), erledigt: false, updated: now() });
+  const o3 = { id: uid(), demo: 1, name: 'Wohnanlage Lindenhof', betreiber: 'HV Schulz', strasse: 'Lindenweg 4', plz: '13585', stadt: 'Berlin', bezirk: 'Spandau', art: 'Wohnanlage',
+    zugang: 'Heizungskeller, Zugang über Hof', tags: [], zusatz: {}, gltSysteme: [], programmierer: [], anlagen: [{ id: uid(), bezeichnung: 'Wärmepumpe', typ: 'Wärmepumpe', fabrikat: 'Viessmann' }], netz: [], logins: [], kontakte: [], stoerungen: [], notizen: [], wartungCheck: [], updated: now() };
+  DB.glt.push(g1, g2); DB.objekte.push(o1, o2, o3);
+  DB.nacharbeit.push({ id: uid(), demo: 1, text: 'Stellantrieb Heizregister RLT-01 tauschen – Angebot an Fr. Krüger', objektId: o1.id, faellig: todayISO(), erledigt: false, updated: now() });
   DB.inbox.push({ id: uid(), demo: 1, datum: todayISO(), text: 'Neuer Ansprechpartner Lindenhof: Hr. Weber, 0151 2223334', fotos: [], updated: now() });
   CFG.recent = [o1.id, o2.id];
   await save(); toast('Beispieldaten geladen' + (KEY ? ' (Demo-Passwort: Demo#2026)' : ''), 3500); location.hash = '#/';
 }
 async function removeDemo() {
-  for (const k of ['objekte', 'kunden', 'nacharbeit', 'inbox']) {
+  for (const k of ['objekte', 'glt', 'nacharbeit', 'inbox']) {
     for (const x of DB[k].filter(x => x.demo)) tomb(x.id);
     DB[k] = DB[k].filter(x => !x.demo);
   }
@@ -1027,10 +1216,25 @@ const ACT = {
   closeModal: () => closeModal(),
   lock: () => lock(),
   newObj: () => editObjekt(null),
-  newObjFor: el => editObjekt(null, { kundeId: el.dataset.id }),
+  newGlt: () => editGlt(null),
+  editGlt: el => editGlt(el.dataset.id),
+  newZuord: el => editZuord(el.dataset.o),
+  editZuord: el => editZuord(el.dataset.o, el.dataset.id),
+  editPlz: () => openForm({
+    title: 'PLZ-Zuordnung', fields: [{ k: 'v', l: 'Eine pro Zeile: PLZ | Bezirk/Ort | Stadt', t: 'textarea', hint: 'Eigene Einträge haben Vorrang vor der eingebauten Berlin-Tabelle. Beispiel: 14467 | Potsdam | Potsdam' }],
+    values: { v: Object.entries(CFG.plz || {}).sort().map(([p, x]) => `${p} | ${x.b} | ${x.s || ''}`).join('\n') },
+    afterRender: frm => { frm.querySelector('textarea').style.minHeight = '260px'; frm.querySelector('textarea').style.fontFamily = 'var(--mono)'; },
+    onSave: v => {
+      const n = {}; let bad = 0;
+      for (const line of v.v.split('\n')) {
+        const t = line.split('|').map(x => x.trim()); if (!t[0]) continue;
+        if (!/^\d{5}$/.test(t[0]) || !t[1]) { bad++; continue; }
+        n[t[0]] = { b: t[1], s: t[2] || '' }; if (!CFG.bezirke.includes(t[1])) CFG.bezirke.push(t[1]);
+      }
+      CFG.plz = n; save(); render(); if (bad) toast(bad + ' Zeile(n) ignoriert – Format: 12345 | Bezirk | Stadt', 3500);
+    },
+  }),
   editObj: (el, e) => { e.preventDefault(); editObjekt(el.dataset.id); },
-  newKunde: () => editKunde(null),
-  editKunde: el => editKunde(el.dataset.id),
   editSub: el => editSub(el.dataset.kind, el.dataset.pid, el.dataset.key, el.dataset.id),
   newNach: el => editNach(null, el.dataset.o || ''),
   editNach: el => editNach(el.dataset.id),
@@ -1080,7 +1284,6 @@ const ACT = {
   },
   clearDone: async () => { if (!confirm('Alle erledigten Nacharbeiten löschen?')) return; for (const n of DB.nacharbeit.filter(n => n.erledigt)) tomb(n.id); DB.nacharbeit = DB.nacharbeit.filter(n => !n.erledigt); await save(); render(); },
   fBezirk: el => { listState.bezirk = el.dataset.v; render(); },
-  fKtyp: el => { listState.ktyp = el.dataset.v; render(); },
   nTab: el => { listState.nTab = el.dataset.v; render(); },
   export: () => exportData(false),
   exportShare: () => exportData(true),
@@ -1141,7 +1344,7 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { listState.startQ = t.value; refreshTiles(); }
   else if (t.id === 'oq') { listState.q = t.value; $('#oList').innerHTML = objList(); }
-  else if (t.id === 'kq') { listState.kq = t.value; const pos = t.selectionStart; render(); const n = $('#kq'); n.focus(); n.setSelectionRange(pos, pos); }
+  else if (t.id === 'gq') { listState.gq = t.value; const pos = t.selectionStart; render(); const n = $('#gq'); n.focus(); try { n.setSelectionRange(pos, pos); } catch { } }
 });
 function refreshTiles() {
   const nW = DB.objekte.filter(o => { const s = wartungStatus(o); return s && s.due; }).length;
@@ -1150,7 +1353,8 @@ function refreshTiles() {
 }
 document.addEventListener('change', e => {
   const t = e.target;
-  if (t.id === 'fKunde') { listState.kunde = t.value; render(); }
+  if (t.id === 'fBetr') { listState.betr = t.value; render(); }
+  else if (t.id === 'fGlt') { listState.glt = t.value; render(); }
   else if (t.id === 'fArt') { listState.art = t.value; render(); }
   else if (t.id === 'fSort') { listState.sort = t.value; render(); }
   else if (t.id === 'impFile' && t.files[0]) { importData(t.files[0]); t.value = ''; }
@@ -1159,11 +1363,11 @@ document.addEventListener('change', e => {
 /* ---------- Router ---------- */
 function nav() {
   const h = location.hash || '#/';
-  const on = p => (p === '#/' ? (h === '#/' || h === '#' || h.startsWith('#/nacharbeit') || h.startsWith('#/wartung')) : h.startsWith(p) || (p === '#/objekte' && h.startsWith('#/objekt/')) || (p === '#/kunden' && h.startsWith('#/kunde/'))) ? ' class="on"' : '';
+  const on = p => (p === '#/' ? (h === '#/' || h === '#' || h.startsWith('#/nacharbeit') || h.startsWith('#/wartung')) : h.startsWith(p) || (p === '#/objekte' && h.startsWith('#/objekt/')) || (p === '#/glt' && h.startsWith('#/glt'))) ? ' class="on"' : '';
   $('#nav').innerHTML = `<div class="brand">Objektbuch</div>
     <a href="#/"${on('#/')}>${ic('home')}<span>Start</span></a>
     <a href="#/objekte"${on('#/objekte')}>${ic('building')}<span>Objekte</span></a>
-    <a href="#/kunden"${on('#/kunden')}>${ic('users')}<span>Kunden</span></a>
+    <a href="#/glt"${on('#/glt')}>${ic('cpu')}<span>GLT</span></a>
     <a href="#/verwaltung"${on('#/verwaltung')}>${ic('settings')}<span>Verwaltung</span></a>`;
 }
 let lastRoute = '';
@@ -1184,8 +1388,8 @@ function render() {
   switch (parts[0]) {
     case 'objekte': html = viewObjekte(); break;
     case 'objekt': html = viewObjekt(parts[1], params.get('s')); break;
-    case 'kunden': html = viewKunden(); break;
-    case 'kunde': html = viewKunde(parts[1]); break;
+    case 'glt': html = parts[1] ? viewGlt(parts[1]) : viewGltList(); break;
+    case 'kunden': case 'kunde': location.replace('#/objekte'); return;
     case 'nacharbeit': html = viewNacharbeit(); break;
     case 'wartung': html = viewWartung(); break;
     case 'verwaltung': html = viewVerwaltung(); break;
@@ -1208,6 +1412,8 @@ window.addEventListener('hashchange', render);
   const d = await idb.get('kv', 'db'); const c = await idb.get('kv', 'cfg');
   if (d) DB = Object.assign(emptyDB(), d);
   if (c) { CFG = Object.assign(defaultCfg(), c); for (const k of LIST_KEYS) if (!Array.isArray(CFG[k])) CFG[k] = STANDARD[k]; }
+  if (!CFG.plz) CFG.plz = {};
+  if (migrateKunden(DB, true)) { await save(); setTimeout(() => toast('Update 1.1: Kunden wurden als „Betreiber“ in die Objekte übernommen', 4500), 600); }
   if (navigator.storage && navigator.storage.persist) { try { await navigator.storage.persist(); } catch { } }
   if (CFG.pin) lock(); else render();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

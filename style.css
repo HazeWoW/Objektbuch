@@ -84,8 +84,14 @@ svg.i{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stro
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:none;border:1px solid var(--line);border-radius:14px;padding:5px 12px;font-size:13px;color:#cfc8b8;white-space:nowrap}
 .chip.on{background:var(--gold);border-color:var(--gold);color:#111}
-.filters{display:flex;gap:8px;margin-top:8px}
-.filters select{flex:1;min-width:0}
+.filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.filters select{min-width:0;font-size:14px}
+.gltbox{border:1px solid var(--line2);border-radius:8px;padding:0 12px;margin:4px 0 10px}
+.gltbox .rows{border-top:1px solid var(--line2)}
+.gltbox .row:last-child{border-bottom:0}
+.multi .cbox{margin:8px 0}
+.plzpick .chips{padding-top:6px}
+.plzpick .hint{margin-top:6px}
 
 /* Quick access */
 .quick{border:1px solid var(--line);border-radius:8px}
@@ -185,6 +191,7 @@ input[type=date]{color-scheme:dark}
   #main{padding:0 32px 40px;width:100%}
   .stripe{margin:0 -32px 18px}
   .tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .filters{grid-template-columns:repeat(4,minmax(0,1fr))}
   .grid2{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px;align-items:start}
   .grid2>.colL{position:sticky;top:12px}
   #modal{align-items:center}
